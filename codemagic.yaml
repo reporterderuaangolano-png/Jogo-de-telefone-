@@ -1,0 +1,186 @@
+# Codemagic: um workflow independente por plataforma. Nenhuma credencial está neste ficheiro.
+# Os segredos configuram-se na interface do Codemagic (ver docs/DISTRIBUICAO.md).
+# Máquinas: Android, Linux e Web em Linux; iOS e macOS exigem Mac; Windows exige máquina Windows.
+workflows:
+  web:
+    name: Web (PWA)
+    instance_type: linux_x2
+    max_build_duration: 20
+    environment:
+      node: 22
+    scripts:
+      - name: Testes
+        script: npm test
+      - name: Compilar web
+        script: npm run build:web
+      - name: Empacotar
+        script: cd www && zip -qr ../sabes-ou-nao-sabes-web.zip .
+    artifacts:
+      - sabes-ou-nao-sabes-web.zip
+
+  android-debug:
+    name: Android (APK de teste, sem assinatura de loja)
+    instance_type: linux_x2
+    max_build_duration: 45
+    environment:
+      node: 22
+      java: 21
+    scripts:
+      - name: Instalar dependências
+        script: node scripts/install.mjs
+      - name: Testes
+        script: npm test
+      - name: Compilar web
+        script: npm run build:web
+      - name: Projeto nativo Android
+        script: node scripts/native-setup.mjs android
+      - name: Sincronizar Capacitor
+        script: npx cap sync android
+      - name: Compilar APK debug
+        script: |
+          chmod +x android/gradlew
+          cd android && ./gradlew assembleDebug
+    artifacts:
+      - android/app/build/outputs/apk/debug/*.apk
+
+  android-release:
+    name: Android (APK + AAB assinados)
+    instance_type: linux_x2
+    max_build_duration: 60
+    environment:
+      node: 22
+      java: 21
+      android_signing:
+        - sabes_keystore   # nome de referência da keystore em Teams > Code signing identities
+    scripts:
+      - name: Instalar dependências
+        script: node scripts/install.mjs
+      - name: Testes
+        script: npm test
+      - name: Verificações para lojas
+        script: npm run preflight:store
+      - name: Compilar web
+        script: npm run build:web
+      - name: Projeto nativo Android
+        script: node scripts/native-setup.mjs android
+      - name: Sincronizar Capacitor
+        script: npx cap sync android
+      - name: Compilar APK e AAB de release
+        script: |
+          chmod +x android/gradlew
+          cd android && ./gradlew assembleRelease bundleRelease
+    artifacts:
+      - android/app/build/outputs/apk/release/*.apk
+      - android/app/build/outputs/bundle/release/*.aab
+    # Publicação na Google Play: acrescentar `publishing.google_play` depois de criar a conta de serviço.
+
+  ios-validate:
+    name: iOS (validação sem assinatura, no simulador)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      node: 22
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Instalar dependências
+        script: node scripts/install.mjs
+      - name: Testes
+        script: npm test
+      - name: Compilar web
+        script: npm run build:web
+      - name: Projeto nativo iOS
+        script: node scripts/native-setup.mjs ios
+      - name: Sincronizar Capacitor
+        script: npx cap sync ios
+      - name: Compilar para o simulador
+        script: xcodebuild -workspace ios/App/App.xcworkspace -scheme App -sdk iphonesimulator -configuration Debug -destination "generic/platform=iOS Simulator" build CODE_SIGNING_ALLOWED=NO
+
+  ios-release:
+    name: iOS (IPA assinado)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: sabes_app_store_key   # nome da chave API em Teams > Integrations > App Store Connect
+    environment:
+      node: 22
+      xcode: latest
+      cocoapods: default
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.sabesounaosabes.game
+    scripts:
+      - name: Instalar dependências
+        script: node scripts/install.mjs
+      - name: Testes
+        script: npm test
+      - name: Verificações para lojas
+        script: npm run preflight:store
+      - name: Compilar web
+        script: npm run build:web
+      - name: Projeto nativo iOS
+        script: node scripts/native-setup.mjs ios
+      - name: Sincronizar Capacitor
+        script: npx cap sync ios
+      - name: Aplicar perfis de assinatura
+        script: xcode-project use-profiles
+      - name: Gerar IPA
+        script: xcode-project build-ipa --workspace "$CM_BUILD_DIR/ios/App/App.xcworkspace" --scheme App
+    artifacts:
+      - build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false   # passar a true quando quiseres enviar automaticamente para o TestFlight
+
+  windows:
+    name: Windows (instalador EXE + portátil)
+    instance_type: windows_x2   # confirmar a disponibilidade de máquinas Windows no teu plano
+    max_build_duration: 60
+    environment:
+      node: 22
+    scripts:
+      - name: Instalar dependências
+        script: node scripts/install.mjs
+      - name: Testes
+        script: npm test
+      - name: Gerar instaladores
+        script: npm run dist:win
+    artifacts:
+      - dist/*.exe
+    # Assinatura (opcional): definir CSC_LINK e CSC_KEY_PASSWORD como variáveis seguras.
+
+  macos:
+    name: macOS (DMG + ZIP)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      node: 22
+    scripts:
+      - name: Instalar dependências
+        script: node scripts/install.mjs
+      - name: Testes
+        script: npm test
+      - name: Gerar DMG e ZIP
+        script: npm run dist:mac
+    artifacts:
+      - dist/*.dmg
+      - dist/*.zip
+    # Assinatura e notarização (opcional): CSC_LINK, CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID.
+
+  linux:
+    name: Linux (AppImage + DEB)
+    instance_type: linux_x2
+    max_build_duration: 45
+    environment:
+      node: 22
+    scripts:
+      - name: Instalar dependências
+        script: node scripts/install.mjs
+      - name: Testes
+        script: npm test
+      - name: Gerar AppImage e DEB
+        script: npm run dist:linux
+    artifacts:
+      - dist/*.AppImage
+      - dist/*.deb
